@@ -9,7 +9,6 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
-import androidx.core.content.ContextCompat
 import com.facebook.react.BaseReactPackage
 import com.facebook.react.bridge.NativeModule
 import com.facebook.react.bridge.ReactApplicationContext
@@ -18,7 +17,7 @@ import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.module.model.ReactModuleInfo
 import com.facebook.react.module.model.ReactModuleInfoProvider
 
-// Keeps the app's process alive and shows the required notification
+// Keeps the trip running while the app is off screen
 class LocationService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -34,34 +33,36 @@ class LocationService : Service() {
       .setOngoing(true)
       .build()
     ServiceCompat.startForeground(this, 1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
-    return START_NOT_STICKY // don't restart without the JS app behind it
+    Trip.begin(this)
+    return START_NOT_STICKY
   }
 
-  override fun onTaskRemoved(rootIntent: Intent?) = stopSelf() // app swiped away
+  override fun onTaskRemoved(rootIntent: Intent?) = stopSelf()
+
+  override fun onDestroy() = Trip.end()
 }
 
-// What JavaScript can call: NativeModules.Tracking.start() / stop()
+// Commands from JavaScript, and a "trip" event back to it
 class TrackingModule(private val context: ReactApplicationContext) :
   ReactContextBaseJavaModule(context) {
+  init {
+    Trip.onChange = {
+      if (context.hasActiveReactInstance()) context.emitDeviceEvent("trip", Trip.snapshot())
+    }
+  }
+
   override fun getName() = "Tracking"
 
   @ReactMethod
-  fun start() {
-    ContextCompat.startForegroundService(context, Intent(context, LocationService::class.java))
+  fun start(server: String, code: String, uid: String, name: String, leader: Boolean) {
+    Trip.start(context, server, code, uid, name, leader)
   }
 
-  @ReactMethod
-  fun stop() {
-    context.stopService(Intent(context, LocationService::class.java))
-  }
-
-  @ReactMethod
-  fun update(json: String) {
-    TripStore.update(json)
-  }
+  @ReactMethod fun stop() { Trip.stop(context) }
+  @ReactMethod fun setStatus(status: String) { Trip.setStatus(status) }
+  @ReactMethod fun refresh() { Trip.refresh() }
 }
 
-// Registers the module with React Native
 class TrackingPackage : BaseReactPackage() {
   override fun getModule(name: String, reactContext: ReactApplicationContext): NativeModule? =
     if (name == "Tracking") TrackingModule(reactContext) else null

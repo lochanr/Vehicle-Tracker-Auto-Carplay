@@ -1,14 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, PermissionsAndroid, Platform, Share, StyleSheet, Text, TextInput, TouchableOpacity, View, NativeModules } from 'react-native';
+import { Alert, DeviceEventEmitter, NativeModules, PermissionsAndroid, Platform, Share, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import MapView, { Marker } from 'react-native-maps';
-import Geolocation from '@react-native-community/geolocation';
 
+const { Tracking } = NativeModules;
 const SERVER = 'ws://192.168.0.120:8000'; // your computer's address
-const UID = Math.random().toString(36).slice(2, 10);
+const MY_ID = Math.random().toString(36).slice(2, 10);
 const STATUSES = ['Driving', 'Fuel stop', 'Food break', 'Need help'];
 const LAG_METRES = 500;
-
-Geolocation.setRNConfiguration({ locationProvider: 'playServices' });
 
 // Straight-line distance in metres (haversine)
 function metres(a, b) {
@@ -29,116 +27,48 @@ function Button({ label, onPress, on }) {
 export default function App() {
   const [name, setName] = useState('');
   const [input, setInput] = useState('');
-  const [code, setCode] = useState(null);
-  const [members, setMembers] = useState([]);
-  const [status, setStatus] = useState(STATUSES[0]);
-  const [connected, setConnected] = useState(false);
-  const socket = useRef(null);
-  const pos = useRef(null);
-  const statusRef = useRef(status);
+  // The Kotlin service owns the trip. This is just its latest snapshot.
+  const [trip, setTrip] = useState({ code: null, members: [] });
+  const { code, members, connected, status, uid } = trip;
   const map = useRef(null);
-  const isLeader = useRef(false);
-  
-  const send = () => {
-    if (pos.current && socket.current?.readyState === 1) {
-      socket.current.send(JSON.stringify({ ...pos.current, status: statusRef.current }));
-    }
-  };
+  const centred = useRef(false);
 
-  // Move the map to my position. Called on the first fix and when the map is
-  // ready, because either one can happen first.
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('trip', (json) => setTrip(JSON.parse(json)));
+    Tracking.refresh(); // a trip may already be running
+    return () => sub.remove();
+  }, []);
+
+  const me = members.find((m) => m.id === uid);
   const centre = () => {
-    if (pos.current) map.current?.animateToRegion({
-      latitude: pos.current.lat, longitude: pos.current.lng,
-      latitudeDelta: 0.02, longitudeDelta: 0.02,
+    if (me?.lat === undefined || !map.current) return;
+    centred.current = true;
+    map.current.animateToRegion({
+      latitude: me.lat, longitude: me.lng, latitudeDelta: 0.02, longitudeDelta: 0.02,
     });
   };
 
-  useEffect(() => { statusRef.current = status; send(); }, [status]);
-
   useEffect(() => {
-    if (!code) return;
-    let watch, retry, stopped = false;
+    if (!code) centred.current = false;
+    else if (!centred.current) centre();
+  }, [code, me]);
 
-    const connect = () => {
-      const ws = new WebSocket(`${SERVER}/ws/${code}/${UID}?name=${encodeURIComponent(name)}&leader=${isLeader.current ? 1 : 0}`);
-      socket.current = ws;
-      ws.onopen = () => { setConnected(true); send(); };
-      ws.onmessage = (e) => {
-        setMembers(JSON.parse(e.data).members);
-        NativeModules.Tracking?.update(e.data); // mirror to the car screen
-      };
-      ws.onclose = () => {
-        setConnected(false);
-        if (!stopped) retry = setTimeout(connect, 2000);
-      };
-    };
-
-    const onFix = ({ coords }) => {
-        console.log('fix', new Date().toLocaleTimeString(), 'accuracy', Math.round(coords.accuracy), 'socket', socket.current?.readyState);
-        const first = !pos.current;
-        pos.current = { lat: coords.latitude, lng: coords.longitude };
-        if (first) centre();
-        // background: timers may be paused, so a location update also reconnects
-        if (socket.current?.readyState === WebSocket.CLOSED) {
-            clearTimeout(retry);
-            connect();
-        } else {
-            send();
-        }
-    };
-
-    (async () => {
-      if (Platform.OS === 'android') {
-        const result = await PermissionsAndroid.request(
-          PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION);
-        if (stopped) return;
-        if (result !== PermissionsAndroid.RESULTS.GRANTED) {
-          Alert.alert('Location is off', 'Allow precise location so your group can see you.');
-          return setCode(null);
-        }
-        if (Platform.Version >= 33) {
-            await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
-        }
-        if (stopped) return;
-        NativeModules.Tracking.start();
-      } else {
-        Geolocation.requestAuthorization();
-      }
-
-
-      connect();
-
-      // quick, rough position first
-      Geolocation.getCurrentPosition(
-        (fix) => { if (!stopped && !pos.current) onFix(fix); },
-        () => {}, // the watch below is still running
-        { enableHighAccuracy: false, maximumAge: 60000, timeout: 10000 });
-
-      // precise updates
-      watch = Geolocation.watchPosition(
-        onFix,
-        (error) => console.log('location error', error.code, error.message),
-        { enableHighAccuracy: true, distanceFilter: 0, interval: 3000, fastestInterval: 2000 });
-    })();
-
-    return () => {
-      stopped = true;
-      NativeModules.Tracking?.stop();
-      clearTimeout(retry);
-      if (watch !== undefined) Geolocation.clearWatch(watch);
-      socket.current?.close();
-      NativeModules.Tracking?.update('{"members":[]}');
-      setMembers([]);
-      pos.current = null;
-    };
-  }, [code]);
+  const begin = async (tripCode, leader) => {
+    const result = await PermissionsAndroid.request(
+      PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION);
+    if (result !== PermissionsAndroid.RESULTS.GRANTED) {
+      return Alert.alert('Location is off', 'Allow precise location so your group can see you.');
+    }
+    if (Platform.Version >= 33) {
+      await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
+    }
+    Tracking.start(SERVER, tripCode, MY_ID, name, leader);
+  };
 
   if (!code) {
     const start = (c, leader) => {
       if (!name.trim() || !c) return Alert.alert('Enter your name and, to join, a trip code.');
-      isLeader.current = leader;
-      setCode(c.toUpperCase());
+      begin(c.toUpperCase(), leader);
     };
     return (
       <View style={s.home}>
@@ -166,10 +96,10 @@ export default function App() {
     <View style={{ flex: 1 }}>
       <MapView ref={map} style={StyleSheet.absoluteFill} showsUserLocation showsTraffic
         onMapReady={centre}>
-        {located.filter((m) => m.id !== UID).map((m) => (
+        {located.filter((m) => m.id !== uid).map((m) => (
           <Marker key={m.id} coordinate={toPoint(m)} title={m.name}
             description={m.online ? m.status : 'Offline, last known spot'}
-            pinColor={m.status === 'Need help' ? 'red' : m.id === leader.id ? 'green' : 'orange'}
+            pinColor={m.status === 'Need help' ? 'red' : m.leader ? 'green' : 'orange'}
             opacity={m.online ? 1 : 0.4} />
         ))}
       </MapView>
@@ -192,9 +122,9 @@ export default function App() {
           </Text>
         ))}
         <View style={s.wrap}>
-          {STATUSES.map((x) => <Button key={x} label={x} on={x === status} onPress={() => setStatus(x)} />)}
+          {STATUSES.map((x) => <Button key={x} label={x} on={x === status} onPress={() => Tracking.setStatus(x)} />)}
           <Button label="Show everyone" onPress={fitAll} />
-          <Button label="Leave trip" onPress={() => setCode(null)} />
+          <Button label="Leave trip" onPress={() => Tracking.stop()} />
         </View>
       </View>
     </View>
