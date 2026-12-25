@@ -21,13 +21,18 @@ object Trip {
   private val http = OkHttpClient.Builder().pingInterval(15, TimeUnit.SECONDS).build()
 
   private var url = ""
-  private var code: String? = null
+  var code: String? = null
+    private set
   private var uid = ""
   private var status = "Driving"
   private var members = JSONArray()
   private var connected = false
   private var socket: WebSocket? = null
   private var position: Location? = null
+  var isLeader = false
+    private set
+  var destination: JSONObject? = null
+    private set
   private var gps: FusedLocationProviderClient? = null
   var onChange: (() -> Unit)? = null
 
@@ -41,12 +46,27 @@ object Trip {
 
   fun start(context: Context, server: String, tripCode: String, id: String,
             name: String, leader: Boolean) = main.post {
+    // remembered so the car can start a trip by itself
+    context.getSharedPreferences("trip", Context.MODE_PRIVATE).edit()
+      .putString("server", server).putString("name", name).apply()
     code = tripCode
+    isLeader = leader
+    destination = null
     uid = id
     status = "Driving"
     url = "$server/ws/$tripCode/$id?name=${Uri.encode(name)}&leader=${if (leader) 1 else 0}"
     ContextCompat.startForegroundService(context, Intent(context, LocationService::class.java))
     notifyChange()
+  }
+
+  // Returns false if a trip has never been started from the phone
+  fun startFromCar(context: Context): Boolean {
+    val saved = context.getSharedPreferences("trip", Context.MODE_PRIVATE)
+    val server = saved.getString("server", null) ?: return false
+    val name = saved.getString("name", null) ?: return false
+    fun random(length: Int) = java.util.UUID.randomUUID().toString().take(length)
+    start(context, server, random(6).uppercase(), random(8), name, true)
+    return true
   }
 
   fun stop(context: Context) = main.post {
@@ -59,11 +79,22 @@ object Trip {
     notifyChange()
   }
 
+  fun setDestination(name: String, lat: Double, lng: Double) = main.post {
+    destination = JSONObject().put("name", name).put("lat", lat).put("lng", lng)
+    sendDestination()
+    notifyChange()
+  }
+
+  private fun sendDestination() {
+    val chosen = destination ?: return
+    if (isLeader && connected) socket?.send(JSONObject().put("destination", chosen).toString())
+  }
+
   fun refresh() = main.post { notifyChange() }
 
   fun snapshot(): String = JSONObject()
     .put("code", code ?: JSONObject.NULL).put("uid", uid).put("status", status)
-    .put("connected", connected).put("members", members).toString()
+    .put("connected", connected).put("destination", destination ?: JSONObject.NULL).put("members", members).toString()
 
   // Called by the service. The app has already asked for location permission.
   @SuppressLint("MissingPermission")
@@ -82,6 +113,7 @@ object Trip {
 
   fun end() {
     code = null
+    destination = null
     gps?.removeLocationUpdates(locations)
     main.removeCallbacks(reconnect)
     socket?.close(1000, null)
@@ -101,20 +133,20 @@ object Trip {
       override fun onOpen(webSocket: WebSocket, response: Response) = onCurrent(webSocket) {
         connected = true
         send()
+        sendDestination() // restores it after a server restart
         notifyChange()
       }
 
       override fun onMessage(webSocket: WebSocket, text: String) = onCurrent(webSocket) {
-        members = JSONObject(text).getJSONArray("members")
+        val message = JSONObject(text)
+        members = message.getJSONArray("members")
+        if (!isLeader) destination = message.optJSONObject("destination")
         TripStore.update(text) // car screen
         notifyChange()         // phone screen
       }
 
       override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = lost(webSocket)
-      override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-        android.util.Log.e("Trip", "socket failed, HTTP ${response?.code}", t)
-        lost(webSocket)
-      }
+      override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = lost(webSocket)
     })
   }
 
@@ -137,5 +169,8 @@ object Trip {
       .put("status", status).toString())
   }
 
-  private fun notifyChange() { onChange?.invoke() }
+  private fun notifyChange() {
+    onChange?.invoke()           // phone
+    TripStore.onChange?.invoke() // car
+  }
 }

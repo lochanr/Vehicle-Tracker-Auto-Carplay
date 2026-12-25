@@ -1,0 +1,8 @@
+cloudflared tunnel --url http://localhost:8000
+to start a tunnel
+
+sed -i "s|^const SERVER = '[^']*';|const SERVER = 'wss://precious-charles-rain-contests.trycloudflare.com';|" App.js
+to change url in app
+
+~/Android/Sdk/extras/google/auto/desktop-head-unit --usb
+to start android auto emulator

@@ -3,18 +3,22 @@ package com.vehicletrack
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.Geocoder
 import android.location.Location
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.text.SpannableString
 import android.text.Spanned
 import androidx.car.app.CarAppService
 import androidx.car.app.CarContext
+import androidx.car.app.CarToast
 import androidx.car.app.Screen
 import androidx.car.app.Session
 import androidx.car.app.model.*
 import androidx.car.app.validation.HostValidator
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import org.json.JSONObject
@@ -69,10 +73,32 @@ class HomeScreen(carContext: CarContext) : Screen(carContext) {
 
   override fun onGetTemplate(): Template {
     val riders = TripStore.riders
-    val list = ItemList.Builder().setNoItemsMessage("Start a trip on your phone")
+    val list = ItemList.Builder().setNoItemsMessage(
+      if (Trip.code == null) "No active trip" else "Waiting for location")
     val leader = riders.firstOrNull()
 
-    riders.take(6).forEach { rider -> // car screens limit list length
+    val target = Trip.destination
+    if (target != null && leader != null) {
+      val lat = target.getDouble("lat")
+      val lng = target.getDouble("lng")
+      val result = FloatArray(1)
+      Location.distanceBetween(leader.lat, leader.lng, lat, lng, result)
+      val text = SpannableString("_ away · tap to navigate")
+      text.setSpan(
+        DistanceSpan.create(Distance.create(result[0] / 1000.0, Distance.UNIT_KILOMETERS)),
+        0, 1, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+      list.addItem(Row.Builder()
+        .setTitle(target.getString("name"))
+        .addText(text)
+        .setMetadata(Metadata.Builder().setPlace(Place.Builder(CarLocation.create(lat, lng))
+          .setMarker(PlaceMarker.Builder().setColor(CarColor.RED).build()).build()).build())
+        .setOnClickListener { // hands over to Google Maps
+          carContext.startCarApp(Intent(CarContext.ACTION_NAVIGATE, Uri.parse("geo:$lat,$lng")))
+        }
+        .build())
+    }
+
+    riders.take(if (target == null) 6 else 5).forEach { rider -> // car screens limit list length
       val result = FloatArray(1)
       Location.distanceBetween(leader!!.lat, leader.lng, rider.lat, rider.lng, result)
       // "_" is replaced by the distance, formatted by the car
@@ -93,11 +119,75 @@ class HomeScreen(carContext: CarContext) : Screen(carContext) {
     val allowed = ContextCompat.checkSelfPermission(
       carContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
+    val code = Trip.code
+    val action = Action.Builder()
+      .setTitle(if (code == null) "Start trip" else "Leave")
+      .setOnClickListener {
+        if (code != null) {
+          Trip.stop(carContext)
+        } else if (!allowed || !Trip.startFromCar(carContext)) {
+          CarToast.makeText(carContext, "Start one trip from your phone first",
+            CarToast.LENGTH_LONG).show()
+        }
+      }
+      .build()
+
+    val actions = ActionStrip.Builder().addAction(action)
+    if (code != null && Trip.isLeader) {
+      val icon = CarIcon.Builder(IconCompat.createWithResource(carContext, R.drawable.ic_search)).build()
+      actions.addAction(Action.Builder().setIcon(icon)
+        .setOnClickListener { screenManager.push(SearchScreen(carContext)) }
+        .build())
+    }
+
     return PlaceListMapTemplate.Builder()
-      .setTitle("Vehicle Track")
+      .setTitle(if (code == null) "Vehicle Track" else "Trip $code")
+      .setActionStrip(actions.build())
       .setHeaderAction(Action.APP_ICON)
       .setCurrentLocationEnabled(allowed)
       .setItemList(list.build())
       .build()
+  }
+}
+
+class SearchScreen(carContext: CarContext) : Screen(carContext) {
+  private var results = ItemList.Builder().setNoItemsMessage("Type a place and press search").build()
+
+  override fun onGetTemplate(): Template {
+    val callback = object : SearchTemplate.SearchCallback {
+      override fun onSearchSubmitted(searchText: String) = search(searchText)
+    }
+    return SearchTemplate.Builder(callback)
+      .setHeaderAction(Action.BACK)
+      .setSearchHint("Where to?")
+      .setItemList(results)
+      .build()
+  }
+
+  // Geocoder does network work, so it runs off the main thread
+  private fun search(query: String) {
+    Thread {
+      val found = try {
+        @Suppress("DEPRECATION")
+        Geocoder(carContext).getFromLocationName(query, 5).orEmpty()
+      } catch (e: java.io.IOException) {
+        emptyList()
+      }
+      ContextCompat.getMainExecutor(carContext).execute {
+        val list = ItemList.Builder().setNoItemsMessage("No places found")
+        found.forEach { place ->
+          val address = place.getAddressLine(0) ?: query
+          val name = address.substringBefore(",")
+          list.addItem(Row.Builder().setTitle(name).addText(address)
+            .setOnClickListener {
+              Trip.setDestination(name, place.latitude, place.longitude)
+              screenManager.pop()
+            }
+            .build())
+        }
+        results = list.build()
+        invalidate()
+      }
+    }.start()
   }
 }

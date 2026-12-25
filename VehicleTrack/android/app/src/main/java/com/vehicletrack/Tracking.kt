@@ -5,11 +5,14 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.location.Geocoder
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.facebook.react.BaseReactPackage
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.NativeModule
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
@@ -61,6 +64,38 @@ class TrackingModule(private val context: ReactApplicationContext) :
   @ReactMethod fun stop() { Trip.stop(context) }
   @ReactMethod fun setStatus(status: String) { Trip.setStatus(status) }
   @ReactMethod fun refresh() { Trip.refresh() }
+
+  @ReactMethod
+  fun savedName(promise: Promise) {
+    promise.resolve(context.getSharedPreferences("trip", 0).getString("name", ""))
+  }
+
+  @ReactMethod
+  fun setDestination(name: String, lat: Double, lng: Double) {
+    Trip.setDestination(name, lat, lng)
+  }
+
+  // Geocoder does network work, so it runs off the calling thread
+  @ReactMethod
+  fun search(query: String, promise: Promise) {
+    Thread {
+      try {
+        @Suppress("DEPRECATION")
+        val found = Geocoder(context).getFromLocationName(query, 5).orEmpty()
+        val places = Arguments.createArray()
+        found.forEach {
+          places.pushMap(Arguments.createMap().apply {
+            putString("address", it.getAddressLine(0) ?: query)
+            putDouble("lat", it.latitude)
+            putDouble("lng", it.longitude)
+          })
+        }
+        promise.resolve(places)
+      } catch (e: java.io.IOException) {
+        promise.reject("search", e)
+      }
+    }.start()
+  }
 }
 
 class TrackingPackage : BaseReactPackage() {
