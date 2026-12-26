@@ -71,6 +71,22 @@ class HomeScreen(carContext: CarContext) : Screen(carContext) {
     })
   }
 
+  // Tap to talk; it sends itself when you stop speaking. Tap again to stop early.
+  private fun talk() {
+    val allowed = ContextCompat.checkSelfPermission(
+      carContext, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    when {
+      Voice.isRecording -> Voice.finish(carContext)
+      carContext.carAppApiLevel < 5 -> toast("This car does not support talking")
+      !allowed -> toast("Use Hold to talk on the phone once first")
+      else -> Voice.recordFromCar(carContext)
+    }
+    invalidate()
+  }
+
+  private fun toast(text: String) =
+    CarToast.makeText(carContext, text, CarToast.LENGTH_LONG).show()
+
   override fun onGetTemplate(): Template {
     val riders = TripStore.riders
     val list = ItemList.Builder().setNoItemsMessage(
@@ -98,21 +114,37 @@ class HomeScreen(carContext: CarContext) : Screen(carContext) {
         .build())
     }
 
-    riders.take(if (target == null) 6 else 5).forEach { rider -> // car screens limit list length
+    riders.take(if (target == null) 5 else 4).forEach { rider -> // car screens limit list length
       val result = FloatArray(1)
       Location.distanceBetween(leader!!.lat, leader.lng, rider.lat, rider.lng, result)
       // "_" is replaced by the distance, formatted by the car
-      val text = SpannableString("_ from leader · ${rider.status}")
+      val help = rider.status == "Need help"
+      val text = SpannableString("_ · " + when {
+        Voice.speaker == rider.name -> "Talking now"
+        help -> "NEEDS HELP"
+        else -> rider.status
+      })
       text.setSpan(
         DistanceSpan.create(Distance.create(result[0] / 1000.0, Distance.UNIT_KILOMETERS)),
         0, 1, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
       val place = Place.Builder(CarLocation.create(rider.lat, rider.lng))
-        .setMarker(PlaceMarker.Builder().build())
+        .setMarker(PlaceMarker.Builder()
+          .setLabel(rider.name.take(1).uppercase())
+          .setColor(if (help) CarColor.RED else if (rider === leader) CarColor.GREEN else CarColor.BLUE)
+          .build())
         .build()
       list.addItem(Row.Builder()
-        .setTitle(rider.name)
+        .setTitle(if (rider === leader) "${rider.name} (leader)" else rider.name)
         .addText(text)
         .setMetadata(Metadata.Builder().setPlace(place).build())
+        .build())
+    }
+
+    if (Trip.code != null) {
+      list.addItem(Row.Builder()
+        .setTitle("Leave trip")
+        .setBrowsable(true)
+        .setOnClickListener { Trip.stop(carContext) }
         .build())
     }
 
@@ -121,13 +153,15 @@ class HomeScreen(carContext: CarContext) : Screen(carContext) {
 
     val code = Trip.code
     val action = Action.Builder()
-      .setTitle(if (code == null) "Start trip" else "Leave")
+      .setTitle(when {
+        code == null -> "Start trip"
+        Voice.isRecording -> "Listening…"
+        else -> "Talk"
+      })
       .setOnClickListener {
-        if (code != null) {
-          Trip.stop(carContext)
-        } else if (!allowed || !Trip.startFromCar(carContext)) {
-          CarToast.makeText(carContext, "Start one trip from your phone first",
-            CarToast.LENGTH_LONG).show()
+        if (code != null) talk()
+        else if (!allowed || !Trip.startFromCar(carContext)) {
+          toast("Start one trip from your phone first")
         }
       }
       .build()

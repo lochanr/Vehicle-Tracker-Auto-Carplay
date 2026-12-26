@@ -65,6 +65,9 @@ class TrackingModule(private val context: ReactApplicationContext) :
   @ReactMethod fun setStatus(status: String) { Trip.setStatus(status) }
   @ReactMethod fun refresh() { Trip.refresh() }
 
+  @ReactMethod fun talkStart() { context.runOnUiQueueThread { Voice.record(context) } }
+  @ReactMethod fun talkStop() { context.runOnUiQueueThread { Voice.finish(context) } }
+
   @ReactMethod
   fun savedName(promise: Promise) {
     promise.resolve(context.getSharedPreferences("trip", 0).getString("name", ""))

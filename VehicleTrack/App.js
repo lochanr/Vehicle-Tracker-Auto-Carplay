@@ -4,7 +4,7 @@ import HomeScreen from './HomeScreen';
 import TripScreen from './TripScreen';
 
 const { Tracking } = NativeModules;
-const SERVER = 'wss://tide-than-voting-optimum.trycloudflare.com';
+const SERVER = 'wss://blend-anything-merge-hint.trycloudflare.com';
 const MY_ID = Math.random().toString(36).slice(2, 10);
 
 export default function App() {

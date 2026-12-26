@@ -29,6 +29,7 @@ object Trip {
   private var connected = false
   private var socket: WebSocket? = null
   private var position: Location? = null
+  private var appContext: Context? = null
   var isLeader = false
     private set
   var destination: JSONObject? = null
@@ -90,15 +91,20 @@ object Trip {
     if (isLeader && connected) socket?.send(JSONObject().put("destination", chosen).toString())
   }
 
+  fun sendVoice(audio: String) {
+    if (connected) socket?.send(JSONObject().put("voice", audio).toString())
+  }
+
   fun refresh() = main.post { notifyChange() }
 
   fun snapshot(): String = JSONObject()
     .put("code", code ?: JSONObject.NULL).put("uid", uid).put("status", status)
-    .put("connected", connected).put("destination", destination ?: JSONObject.NULL).put("members", members).toString()
+    .put("connected", connected).put("speaker", Voice.speaker ?: JSONObject.NULL).put("destination", destination ?: JSONObject.NULL).put("members", members).toString()
 
   // Called by the service. The app has already asked for location permission.
   @SuppressLint("MissingPermission")
   fun begin(context: Context) {
+    appContext = context.applicationContext
     gps?.removeLocationUpdates(locations)
     val client = LocationServices.getFusedLocationProviderClient(context)
     gps = client
@@ -139,6 +145,10 @@ object Trip {
 
       override fun onMessage(webSocket: WebSocket, text: String) = onCurrent(webSocket) {
         val message = JSONObject(text)
+        if (message.has("voice")) {
+          appContext?.let { Voice.receive(it, message.optString("from"), message.getString("voice")) }
+          return@onCurrent
+        }
         members = message.getJSONArray("members")
         if (!isLeader) destination = message.optJSONObject("destination")
         TripStore.update(text) // car screen
@@ -169,7 +179,7 @@ object Trip {
       .put("status", status).toString())
   }
 
-  private fun notifyChange() {
+  fun notifyChange() {
     onChange?.invoke()           // phone
     TripStore.onChange?.invoke() // car
   }

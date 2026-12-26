@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Linking, Modal, NativeModules, ScrollView, Share, StatusBar, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Alert, Linking, Modal, NativeModules, PermissionsAndroid, ScrollView, Share, StatusBar, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import MapView, { Marker } from 'react-native-maps';
 
 const C = { bg: '#0B1117', card: '#151E27', line: '#27333F', text: '#F4F7F5', muted: '#8B98A5', mint: '#3CF2A6', ink: '#06251A', amber: '#FFB547', violet: '#B794FF' };
@@ -25,7 +25,7 @@ const km = (m) => `${(m / 1000).toFixed(1)} km`;
 const point = (p) => ({ latitude: p.lat, longitude: p.lng });
 
 export default function TripScreen({ trip, onStatus, onLeave }) {
-  const { code, members, connected, status, uid, destination } = trip;
+  const { code, members, connected, status, uid, destination, speaker } = trip;
   const map = useRef(null);
   const centred = useRef(false);
   const [sheetHeight, setSheetHeight] = useState(420);
@@ -36,6 +36,18 @@ export default function TripScreen({ trip, onStatus, onLeave }) {
   const [note, setNote] = useState('Type a place with its city');
 
   const leader = members.find((m) => m.leader);
+  const [talking, setTalking] = useState(false);
+  const talkStart = async () => {
+    const mic = PermissionsAndroid.PERMISSIONS.RECORD_AUDIO;
+    // first press only asks for permission
+    if (!(await PermissionsAndroid.check(mic))) return PermissionsAndroid.request(mic);
+    setTalking(true);
+    NativeModules.Tracking.talkStart();
+  };
+  const talkStop = () => {
+    setTalking(false);
+    NativeModules.Tracking.talkStop();
+  };
   const isLeader = leader?.id === uid;
 
   const search = async () => {
@@ -169,6 +181,13 @@ export default function TripScreen({ trip, onStatus, onLeave }) {
           ))}
         </ScrollView>
 
+        <TouchableOpacity style={[s.talk, talking && s.talkOn]} onPressIn={talkStart} onPressOut={talkStop}
+          disabled={!connected}>
+          <Text style={[s.name, talking && s.chipTextOn]}>
+            {talking ? 'Release to send' : speaker ? `${speaker} is talking` : 'Hold to talk'}
+          </Text>
+        </TouchableOpacity>
+
         <View style={s.buttons}>
           {STATUSES.map(([value, label]) => (
             <TouchableOpacity key={value} style={[s.chip, status === value && s.chipOn]} onPress={() => onStatus(value)}>
@@ -220,6 +239,8 @@ const s = StyleSheet.create({
   avatar: { width: 42, height: 42, borderRadius: 14, ...center },
   right: { alignItems: 'flex-end' },
   buttons: { flexDirection: 'row', gap: 8 },
+  talk: { height: 56, borderRadius: 18, borderWidth: 2, borderColor: C.mint, ...center },
+  talkOn: { backgroundColor: C.mint },
   chip: { flex: 1, height: 44, borderRadius: 14, backgroundColor: C.card, ...center },
   chipOn: { backgroundColor: C.mint },
   chipText: { color: C.text, fontWeight: '600' },
